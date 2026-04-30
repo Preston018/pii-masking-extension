@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3, // manifest v3 (chrome extensions
+  "name": "Privacy Scrubber", // extension name
+  "version": "1.0", // my first version of the extension
+  "description": "Hide personal info on web pages", // summary for chrome
+  // storage: save settings like privacy mode on
+  // activeTab: lets the extension interact with the current tab
+  // scripting: lets Chrome run extension scripts
+  "permissions": ["storage", "activeTab", "scripting"],
+  "action": {
+    "default_popup": "popup.html" // when extension is clicked, run popup.html file
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"], // run file below on every site
+      "js": ["content.js"] // run this file on above matches
+    }
+  ]
+}
