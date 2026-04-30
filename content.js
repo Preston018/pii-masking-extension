@@ -1,10 +1,12 @@
 console.log("content.js loaded");
 
 let enabled = false;
+let observer = null;
 
 // using Sets for fast lookup (O(1)) when checking names
 let firstNames = new Set();
 let lastNames = new Set();
+let allNames = new Set();
 
 // start loading immediately and keep the promise so we can await it later
 const nameDataPromise = loadNameData();
@@ -47,6 +49,7 @@ async function loadNameData() {
     // normalize names when loading so matching is consistent
     firstNames = new Set(firstNamesArray.map(normalize));
     lastNames = new Set(lastNamesArray.map(normalize));
+    allNames = new Set([...firstNames, ...lastNames]);
 
     console.log("Name data loaded");
 }
@@ -110,7 +113,7 @@ function replaceText(text, hiddenSelections) {
     // ?: don't capture the group for back-referencing into match array, we just want to match it
     const namePart = "[A-Za-z]+(?:[-'][A-Za-z]+)?";
     const namePattern = new RegExp(
-        `\\b${namePart}(?:\\s${namePart}){1,2}\\b`,
+        `\\b${namePart}(?:[\\s,]+${namePart}){1,5}\\b`,
         "g"
     );
 
@@ -124,7 +127,7 @@ function replaceText(text, hiddenSelections) {
 
     if (hiddenSelections.names) {
         text = text.replace(namePattern, (match) => {
-            return scoreName(match) >= 3 ? "[NAME]" : match;
+            return scoreName(match) >= 4 ? "[NAME]" : match;
         });
     }
 
@@ -132,14 +135,20 @@ function replaceText(text, hiddenSelections) {
 }
 
 function scoreName(candidate) {
-    const parts = candidate.split(/\s+/).map(normalize);
+    const parts = candidate
+        .replace(/,/g, " ")
+        .split(/\s+/)
+        .map(normalize)
+        .filter(Boolean);
 
-    // single name (e.g. Rihanna)
+    if (parts.length === 0) return 0;
+
+    // Single name: Rihanna
     if (parts.length === 1) {
         return firstNames.has(parts[0]) ? 3 : 0;
     }
 
-    // two-part name (John Smith OR Smith John)
+    // Two-part name: John Smith OR Smith John
     if (parts.length === 2) {
         const [part1, part2] = parts;
 
@@ -152,7 +161,7 @@ function scoreName(candidate) {
         return firstLast || lastFirst ? 4 : 0;
     }
 
-    // three-part name (John Michael Smith OR Smith John Michael)
+    // Three-part name: John Michael Smith OR Smith John Michael
     if (parts.length === 3) {
         const [part1, part2, part3] = parts;
 
@@ -167,6 +176,14 @@ function scoreName(candidate) {
             firstNames.has(part3);
 
         return firstMiddleLast || lastFirstMiddle ? 5 : 0;
+    }
+
+    // Four or more parts:
+    // If every part is known as either first or last name, redact it.
+    if (parts.length > 3) {
+        const allPartsKnown = parts.every((part) => allNames.has(part));
+
+        return allPartsKnown ? 6 : 0;
     }
 
     return 0;
@@ -184,7 +201,12 @@ function normalize(name) {
 
 // for new content loaded after initial scrub, observe changes to the DOM and scrub new text nodes as they are added
 function observeChanges(hiddenSelections) {
-    const observer = new MutationObserver((mutations) => {
+
+    if (observer) return; // prevent duplicates
+
+    // observer watches for changes in the DOM, and when it detects them, it runs the callback function with a list of mutations that describe what changed
+    observer = new MutationObserver((mutations) => {
+        // loop through mutations and check for added nodes, if text node then replace text, if element node then scrub its text nodes (in case of new sections of the page loading with PII)
         for (const mutation of mutations) {
             for (const node of mutation.addedNodes) {
                 if (node.nodeType === Node.TEXT_NODE) {
