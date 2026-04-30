@@ -1,15 +1,26 @@
+console.log("content.js loaded");
 
+let enabled = false;
 
-let enabled = false; // as we start toggle/privacy mode to be off
+// using Sets for fast lookup (O(1)) when checking names
+let firstNames = new Set();
+let lastNames = new Set();
+
+// start loading immediately and keep the promise so we can await it later
+const nameDataPromise = loadNameData();
 
 // popup.js sends "TOGGLE" here, this listens for it, and saves it in 'message'
 chrome.runtime.onMessage.addListener((message) => {
+
+    console.log("content.js received:", message);
+
     // make sure we get the right message relating to needed action
     if (message.action === "TOGGLE") {
-        enabled = !enabled; // a toggle for 'enabled', switches current state
+        enabled = message.enabled; // grab the enabled value from the message sent by popup.js
 
         if (enabled) {
-            scrubTextNodes(document.body); // if we toggle on, scrub the page of PII
+            console.log("received:", message);
+            handleScrub(message.hiddenSelections); // async-safe version
         }
         else {
             // if we toggle off, just reload the page to get original info back
@@ -18,6 +29,34 @@ chrome.runtime.onMessage.addListener((message) => {
         }
     }
 });
+
+// waits for name data if needed before scrubbing
+async function handleScrub(hiddenSelections) {
+    if (hiddenSelections.names) {
+        await nameDataPromise;
+    }
+
+    scrubTextNodes(document.body, hiddenSelections);
+    observeChanges(hiddenSelections);
+}
+
+async function loadNameData() {
+    const firstNamesArray = await loadJson("data/firstNames.json");
+    const lastNamesArray = await loadJson("data/lastNames.json");
+
+    // normalize names when loading so matching is consistent
+    firstNames = new Set(firstNamesArray.map(normalize));
+    lastNames = new Set(lastNamesArray.map(normalize));
+
+    console.log("Name data loaded");
+}
+
+async function loadJson(path) {
+    const url = chrome.runtime.getURL(path);
+    const response = await fetch(url);
+    return await response.json();
+}
+
 /*
     body
     ├── h1
@@ -27,32 +66,31 @@ chrome.runtime.onMessage.addListener((message) => {
     └── button
         └── text
 */
-function scrubTextNodes(root) {
+function scrubTextNodes(root, hiddenSelections) {
     // replace PII text with "REDACTED" using regex to find patterns of PII (email, phone, ssn) in the body of the webpage
-    
+
     const trav = document.createTreeWalker(
-        root, 
+        root,
         NodeFilter.SHOW_TEXT, // only look at text nodes, ignore html tags and other elements like buttons
-        null, 
+        null,
         false);
 
     let node = null;
 
     while ((node = trav.nextNode())) {
-        node.nodeValue = replaceText(node.nodeValue);
+        node.nodeValue = replaceText(node.nodeValue, hiddenSelections);
     }
 }
 
 /*
     Problem is that replacing the entire body of the webpage with innerHTML can break some websites that rely on JavaScript to function properly.
 */
-function replaceText(text) {
-    // regex patterns for email, phone, and ssn
 
+function replaceText(text, hiddenSelections) {
     /*
         \b = word boundary, start and end of word
         [...] = matches chars in text to any in the brackets
-        + = add one or more chars to the string so the @ in an email
+        + = there will be 1 or more of the previous element (in this case chars in brackets)
         \. = de-specializes the . in .ca because we want '.' not any char
         A-Z|a-z]{2,} = matches ending and it will be at least two chars
         /gi = replace all (global) + case insensitive
@@ -68,15 +106,98 @@ function replaceText(text) {
     */
     const phonePattern = /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/g;
 
-
-    const ssnPattern = /\b\d{3}-\d{2}-\d{4}\b/g;
-
     // hard to catch names, also if name is all lower case then won't be caught.
-    const namePattern = /\b[A-Z][a-z]+\s[A-Z][a-z]+\b/g
+    // ?: don't capture the group for back-referencing into match array, we just want to match it
+    const namePart = "[A-Za-z]+(?:[-'][A-Za-z]+)?";
+    const namePattern = new RegExp(
+        `\\b${namePart}(?:\\s${namePart}){1,2}\\b`,
+        "g"
+    );
 
-    // replace matches with "REDACTED"
-    return text.replace(emailPattern, "[EMAIL]")
-               .replace(phonePattern, "[PHONE NUMBER]")
-               .replace(ssnPattern, "[SSN]")
-               .replace(namePattern, "[NAME]");
+    if (hiddenSelections.emails) {
+        text = text.replace(emailPattern, "[EMAIL]");
+    }
+
+    if (hiddenSelections.phones) {
+        text = text.replace(phonePattern, "[PHONE NUMBER]");
+    }
+
+    if (hiddenSelections.names) {
+        text = text.replace(namePattern, (match) => {
+            return scoreName(match) >= 3 ? "[NAME]" : match;
+        });
+    }
+
+    return text;
+}
+
+function scoreName(candidate) {
+    const parts = candidate.split(/\s+/).map(normalize);
+
+    // single name (e.g. Rihanna)
+    if (parts.length === 1) {
+        return firstNames.has(parts[0]) ? 3 : 0;
+    }
+
+    // two-part name (John Smith OR Smith John)
+    if (parts.length === 2) {
+        const [part1, part2] = parts;
+
+        const firstLast =
+            firstNames.has(part1) && lastNames.has(part2);
+
+        const lastFirst =
+            lastNames.has(part1) && firstNames.has(part2);
+
+        return firstLast || lastFirst ? 4 : 0;
+    }
+
+    // three-part name (John Michael Smith OR Smith John Michael)
+    if (parts.length === 3) {
+        const [part1, part2, part3] = parts;
+
+        const firstMiddleLast =
+            firstNames.has(part1) &&
+            firstNames.has(part2) &&
+            lastNames.has(part3);
+
+        const lastFirstMiddle =
+            lastNames.has(part1) &&
+            firstNames.has(part2) &&
+            firstNames.has(part3);
+
+        return firstMiddleLast || lastFirstMiddle ? 5 : 0;
+    }
+
+    return 0;
+}
+
+function normalize(name) {
+    if (!name) return "";
+
+    // remove punctuation except hyphen/apostrophe
+    const cleaned = name.replace(/[^a-zA-Z'-]/g, "");
+
+    // standardize casing (john → John, SMITH → Smith)
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
+}
+
+// for new content loaded after initial scrub, observe changes to the DOM and scrub new text nodes as they are added
+function observeChanges(hiddenSelections) {
+    const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    node.nodeValue = replaceText(node.nodeValue, hiddenSelections);
+                } else if (node.nodeType === Node.ELEMENT_NODE) {
+                    scrubTextNodes(node, hiddenSelections);
+                }
+            }
+        }
+    });
+
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
 }

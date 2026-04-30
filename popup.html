@@ -1,12 +1,46 @@
 <!-- HEY BROWSER! This is HTML  -->
 <!DOCTYPE html>
 <html>
-  <body>
-    <h3>Privacy Mode</h3>
-    <!-- id so we can find the button in our js action file  -->
-    <button id="toggle">Toggle ON/OFF</button>
 
-    <!-- Load script for the extension from pop-up (listens for toggle button's click)  -->
-    <script src="popup.js"></script> 
-  </body>
+<head>
+    <title>Privacy Scrubber</title>
+    <link rel="stylesheet" href="styles.css" />
+</head>
+
+<body>
+    <main class="popup">
+        <div class="header">
+            <div>
+                <h1>Privacy Scrubber</h1>
+                <p>Redact sensitive info on this page.</p>
+            </div>
+
+            <span id="statusBadge" class="badge off">OFF</span>
+        </div>
+
+        <button id="toggle" class="toggle-button off">
+            Turn Privacy Mode On
+        </button>
+
+        <section class="rules">
+            <label>
+                <input id="hideEmails" type="checkbox" checked />
+                Hide emails
+            </label>
+
+            <label>
+                <input id="hidePhones" type="checkbox" checked />
+                Hide phone numbers
+            </label>
+
+            <label>
+                <input id="hideNames" type="checkbox" />
+                Hide names experimental
+            </label>
+        </section>
+    </main>
+
+    <script src="popup.js"></script>
+</body>
+
 </html>
