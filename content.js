@@ -9,7 +9,7 @@ chrome.runtime.onMessage.addListener((message) => {
         enabled = !enabled; // a toggle for 'enabled', switches current state
 
         if (enabled) {
-            scrubPage();
+            scrubTextNodes(document.body); // if we toggle on, scrub the page of PII
         }
         else {
             // if we toggle off, just reload the page to get original info back
@@ -18,10 +18,29 @@ chrome.runtime.onMessage.addListener((message) => {
         }
     }
 });
-
-function scrubPage() {
+/*
+    body
+    ├── h1
+    │   └── text
+    ├── p
+    │   └── text
+    └── button
+        └── text
+*/
+function scrubTextNodes(root) {
     // replace PII text with "REDACTED" using regex to find patterns of PII (email, phone, ssn) in the body of the webpage
-    document.body.innerHTML = replaceText(document.body.innerHTML);
+    
+    const trav = document.createTreeWalker(
+        root, 
+        NodeFilter.SHOW_TEXT, // only look at text nodes, ignore html tags and other elements like buttons
+        null, 
+        false);
+
+    let node = null;
+
+    while ((node = trav.nextNode())) {
+        node.nodeValue = replaceText(node.nodeValue);
+    }
 }
 
 /*
